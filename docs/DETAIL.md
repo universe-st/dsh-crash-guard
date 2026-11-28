@@ -173,6 +173,6 @@ $DSH_HOME/storages/dsh-crash-guard/
 
 ## 验证
 
-`node test/watchdog-smoke.mjs` 用真实的 `watchdog.mjs` 跑一遍 POSIX 契约：检出 → 归档 → 恢复标记 → 杀进程 → 重新拉起 → 退出，共 18 条断言；加 `--keep` 保留测试现场。仓库里另有 `node --check index.js && node --check client.js` 做语法检查。
+仓库里有三个测试：`node test/watchdog-smoke.mjs` 用真实的 `watchdog.mjs` 跑一遍 POSIX 契约（检出 → 归档 → 恢复标记 → 杀进程 → 重新拉起 → 退出，18 条断言）；`node test/watchdog-loop-guard.mjs` 验证连续第三次启动期崩溃后拒绝重启（7 条断言）；`node test/relaunch-darwin.mjs` 只在 macOS 跑，现场造一个临时 `.app`，验证 `open -a` 真的把应用拉回来、且记录的新 pid 是活着的应用进程而不是守护进程（9 条断言）。三个都支持 `--keep` 保留现场。另有 `node --check index.js && node --check client.js` 做语法检查。
 
 实机验证：macOS 26.7.3（arm64）、DSH 0.2.3-alpha.2、Node 24 上，在会话进行中杀掉宿主，守护进程归档了这次崩溃（`source: host`，`uptimeMs` 151881），终止了整棵包装进程树并在约 0.5 秒内拉起新进程，新插件约 4 秒后投出「继续」；会话记录里能看到「崩溃守护自动继续」这条用户消息和记录路径。

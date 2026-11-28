@@ -148,11 +148,13 @@ Unregister-ScheduledTask -TaskName 'dsh-crash-guard' -Confirm:$false
 ## 开发
 
 ```bash
-node test/watchdog-smoke.mjs      # POSIX 守护进程契约：检出 → 归档 → 恢复标记 → 杀进程 → 重新拉起
+node test/watchdog-smoke.mjs       # 检出 → 归档 → 恢复标记 → 杀进程 → 重新拉起（18 条断言）
+node test/watchdog-loop-guard.mjs  # 连续第三次启动期崩溃后拒绝重启（7 条断言）
+node test/relaunch-darwin.mjs      # 仅 macOS：杀掉一个替身 .app，验证 `open -a` 能把它拉回来（9 条断言）
 node --check index.js && node --check client.js
 ```
 
-冒烟测试用真实的 `watchdog.mjs` 跑在一个假应用和一份合成的崩溃报告上，断言归档、日志、恢复标记、杀进程与重新拉起。加 `--keep` 可以保留测试现场。
+前两个测试用真实的 `watchdog.mjs` 跑在假应用和合成的崩溃报告上。macOS 的重启测试会现场造一个临时 `.app`，专门验证两件容易写错的事：重启确实走了 LaunchServices，以及记录里的「新 pid」真的是活着的应用进程，而不是守护进程自己（守护进程也是用应用自带的 Electron 二进制跑的）。加 `--keep` 可以保留测试现场。
 
 ## 验证环境
 
