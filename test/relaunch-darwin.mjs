@@ -118,7 +118,12 @@ writeFileSync(join(bundle, 'Contents', 'Info.plist'), `<?xml version="1.0" encod
 `, 'utf8')
 const exe = join(macos, 'guardmain')
 const launchLog = join(root, 'launches.txt')
-writeFileSync(exe, `#!/bin/sh\necho "launched $(date +%s) $$" >> '${launchLog}'\nsleep 300\n`, 'utf8')
+const envDir = join(root, 'envs')
+mkdirSync(envDir, { recursive: true })
+// The app records its environment so the test can prove the relaunch does not
+// leak the watchdog's host-only variables (ELECTRON_RUN_AS_NODE would turn the
+// relaunched DSH into a Node process that exits immediately).
+writeFileSync(exe, `#!/bin/sh\necho "launched $(date +%s) $$" >> '${launchLog}'\nenv > '${envDir}/'$$'.env'\nsleep 300\n`, 'utf8')
 chmodSync(exe, 0o755)
 
 const first = spawn(exe, [], { stdio: 'ignore', detached: true })
@@ -164,7 +169,14 @@ writeFileSync(payloadPath, JSON.stringify({
   appSupportDir: supportBase,
 }, null, 2), 'utf8')
 
-const watchdog = spawn(process.execPath, [WATCHDOG, '--payload', payloadPath], { detached: true, stdio: 'ignore', cwd: stateDir })
+// Production spawns the watchdog exactly like this: on the app's Electron
+// binary, with ELECTRON_RUN_AS_NODE=1 in its own environment.
+const watchdog = spawn(process.execPath, [WATCHDOG, '--payload', payloadPath], {
+  detached: true,
+  stdio: 'ignore',
+  cwd: stateDir,
+  env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_SESSION_ID: 'test-host-session' },
+})
 watchdog.unref()
 const watchdogPid = watchdog.pid
 
@@ -202,6 +214,16 @@ try {
       return false
     }
   }
+  // Only the relaunched process matters; the first launch is the test harness's
+  // own environment and legitimately carries whatever it was started with.
+  const relaunchedEnvPath = join(envDir, `${meta.restart.newPid}.env`)
+  const launchedEnv = existsSync(relaunchedEnvPath) ? readFileSync(relaunchedEnvPath, 'utf8') : ''
+  check('relaunched app wrote its environment', launchedEnv !== '', relaunchedEnvPath)
+  check('relaunch does not leak ELECTRON_RUN_AS_NODE', launchedEnv.includes('ELECTRON_RUN_AS_NODE=') === false)
+  check('relaunch does not leak the host session id', launchedEnv.includes('DSH_SESSION_ID=') === false)
+  check('relaunch does not leak the dead web url', launchedEnv.includes('DSH_WEB_URL=') === false)
+  check('relaunch keeps the normal environment', launchedEnv.includes('HOME=') === true)
+
   check('stale instance lock removed before relaunch', linkExists(join(userData, 'SingletonLock')) === false)
   check('stale socket symlink removed too', linkExists(join(userData, 'SingletonSocket')) === false)
   const logText = readFileSync(join(stateDir, 'watchdog.log'), 'utf8')

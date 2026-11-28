@@ -113,6 +113,19 @@ const launcher = String(p.launcher ?? 'spawn')
 const crashLogGraceMs = clampInt(p.crashLogGraceMs, 10000, 0, 120000)
 const logsDirCandidates = Array.isArray(p.logsDirCandidates) ? p.logsDirCandidates.map(String) : []
 
+/**
+ * Variables that describe *this host process*, not the app's own launch
+ * environment. Passing them to a relaunched app changes its behaviour: the
+ * Electron-as-node flag turns the app into a Node process that exits at once.
+ */
+const HOST_ONLY_ENV = [
+  'ELECTRON_RUN_AS_NODE',
+  'DSH_SHELL',
+  'DSH_SESSION_ID',
+  'DSH_WEB_URL',
+  'DSH_CRASH_GUARD_DESKTOP_HOST',
+]
+
 const logPath = join(stateDir, 'watchdog.log')
 const recordsDir = join(stateDir, 'records')
 const startedAt = new Date()
@@ -449,12 +462,18 @@ async function startApp() {
   if (appExe === '') throw new Error('app executable is unknown')
   const useLaunchServices = process.platform === 'darwin' && appBundle !== '' && existsSync(appBundle)
   const args = parseArgList(appArgs)
+  // This watchdog runs the app's own Electron binary in run-as-node mode, and
+  // `open` forwards the caller's environment to the launched app. Left in
+  // place, ELECTRON_RUN_AS_NODE makes the "relaunched" DSH start as Node and
+  // exit within milliseconds (a Dock icon that bounces and disappears).
+  const launchEnv = { ...process.env }
+  for (const key of HOST_ONLY_ENV) delete launchEnv[key]
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     clearStaleSingleton()
     const viaOpen = useLaunchServices && attempt < 3
     if (viaOpen) {
       log(`relaunch attempt ${attempt}: open -a ${appBundle}`)
-      const result = spawnSync('open', ['-a', appBundle], { encoding: 'utf8', timeout: 15000 })
+      const result = spawnSync('open', ['-a', appBundle], { encoding: 'utf8', timeout: 15000, env: launchEnv })
       if (result.status !== 0) {
         log(`open -a failed (status ${String(result.status)}): ${String(result.stderr ?? '').trim()}`)
       }
@@ -464,6 +483,7 @@ async function startApp() {
         cwd: appDir === '' ? stateDir : appDir,
         detached: true,
         stdio: 'ignore',
+        env: launchEnv,
       })
       child.unref()
     }
