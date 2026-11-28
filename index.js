@@ -85,6 +85,13 @@ function safeRecordId(value) {
   return typeof value === 'string' && /^[A-Za-z0-9._-]{1,180}$/.test(value) ? value : ''
 }
 
+/**
+ * Split a shell command line into executable and arguments. `ps` prints the
+ * executable unquoted, so an app bundle like
+ * `/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness` has
+ * spaces in it: take the longest leading slice that exists on disk as the
+ * executable instead of cutting at the first space.
+ */
 function splitCommandLine(commandLine) {
   const text = typeof commandLine === 'string' ? commandLine.trim() : ''
   if (text === '') return { exe: '', args: '' }
@@ -92,6 +99,14 @@ function splitCommandLine(commandLine) {
     const end = text.indexOf('"', 1)
     if (end > 0) return { exe: text.slice(1, end), args: text.slice(end + 1).trim() }
   }
+  let best = ''
+  let index = text.indexOf(' ')
+  while (index > 0) {
+    const candidate = text.slice(0, index)
+    if (existsSync(candidate)) best = candidate
+    index = text.indexOf(' ', index + 1)
+  }
+  if (best !== '') return { exe: best, args: text.slice(best.length).trim() }
   const space = text.indexOf(' ')
   if (space < 0) return { exe: text, args: '' }
   return { exe: text.slice(0, space), args: text.slice(space + 1).trim() }
@@ -216,20 +231,32 @@ function probeHost(shellPid) {
       timeout: 8000,
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim()
-    const fromCmd = splitCommandLine(shellCmd).exe
-    // `ps -o comm=` prints a bare `node` for PATH-launched runtimes, which is
-    // useless as a relaunch target; resolve it once here instead.
-    let shellExe = fromCmd.includes('/') ? fromCmd : ''
-    if (shellExe === '') {
-      try {
-        shellExe = execFileSync('which', [fromCmd], { encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
-      } catch {
-        shellExe = fromCmd
+    const comm = execFileSync('ps', ['-o', 'comm=', '-p', String(Number(shellPid))], {
+      encoding: 'utf8',
+      timeout: 8000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    // `comm` keeps the full executable path (spaces and all) for real binaries,
+    // which is exactly what we need to relaunch an .app; it prints a bare
+    // `node` for PATH-launched runtimes, so those get resolved through `which`.
+    let shellExe = comm.includes('/') ? comm : ''
+    let shellArgs = ''
+    if (shellExe !== '' && shellCmd.startsWith(shellExe)) {
+      shellArgs = shellCmd.slice(shellExe.length).trim()
+    } else {
+      const parts = splitCommandLine(shellCmd)
+      shellArgs = parts.args
+      if (shellExe === '') {
+        try {
+          shellExe = execFileSync('which', [parts.exe], { encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+        } catch {
+          shellExe = parts.exe
+        }
       }
     }
-    return { elevated: process.getuid?.() === 0, shellCmd, shellExe }
+    return { elevated: process.getuid?.() === 0, shellCmd, shellExe, shellArgs }
   } catch {
-    return { elevated: process.getuid?.() === 0, shellCmd: '', shellExe: '' }
+    return { elevated: process.getuid?.() === 0, shellCmd: '', shellExe: '', shellArgs: '' }
   }
 }
 
@@ -267,7 +294,9 @@ export function apply(ctx, config) {
   const probe = probeHost(shellPid)
   const shellParts = splitCommandLine(probe.shellCmd)
   const appExe = probe.shellExe || shellParts.exe || process.execPath
-  const appArgs = shellParts.args
+  const appArgs = probe.shellArgs !== undefined && probe.shellExe !== ''
+    ? probe.shellArgs
+    : shellParts.args
   const appDir = appExe !== '' ? dirname(appExe) : process.cwd()
   const appBundle = appBundleOf(appExe)
   // DSH_SHELL marks the Electron shell; the bundle check covers a direct
@@ -276,6 +305,7 @@ export function apply(ctx, config) {
   const desktopHost = process.env.DSH_SHELL === '1'
     || appBundle !== ''
     || process.env.DSH_CRASH_GUARD_DESKTOP_HOST === '1'
+    || process.argv.some((arg) => typeof arg === 'string' && arg.includes('dsh-desktop-host'))
   const logsDir = detectLogsDir(cfg)
 
   const runtime = {
@@ -513,6 +543,9 @@ export function apply(ctx, config) {
         patch.lastAssistantText = text
         lastSnapshot = { sessionId: id, kind: 'assistant', text, at: new Date().toISOString(), cwd: patch.cwd ?? '' }
       }
+      // Assistant output only exists inside a turn. A plugin loaded mid-turn
+      // missed the turn/start, so infer the running flag from the stream.
+      patch.running = true
     }
     upsertSession(id, patch)
     if (type === 'turn/start' || type === 'turn/end') flushActiveNow()

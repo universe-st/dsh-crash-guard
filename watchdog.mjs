@@ -770,7 +770,7 @@ let pollCount = 0
 
 for (;;) {
   pollCount += 1
-  if (pollCount % 20 === 0) {
+  if (pollCount % 5 === 0) {
     const before = scannedDirs.join('|')
     scannedDirs = scanLogsRoot()
     if (scannedDirs.join('|') !== before) log(`log scan: ${scannedDirs.join(', ') || '(none)'}`)
@@ -800,6 +800,8 @@ for (;;) {
     // before deciding this was a clean close.
     if (graceUntil === 0) {
       graceUntil = Date.now() + crashLogGraceMs
+      // The report may land in a directory the boot-time scan did not know yet.
+      scannedDirs = scanLogsRoot()
       log(`shell ${shellPid} is gone; waiting ${crashLogGraceMs}ms for a crash report`)
     }
     if (newCrashFiles().length === 0 && Date.now() >= graceUntil) {
