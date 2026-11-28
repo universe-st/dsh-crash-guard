@@ -33,6 +33,7 @@ import {
 } from 'node:fs'
 import { freemem, homedir, totalmem } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { realpathSync } from 'node:fs'
 
 // --------------------------------------------------------------------- arguments
 
@@ -197,14 +198,46 @@ function topProcesses() {
 
 /**
  * Does this process belong to the app we are guarding? The full command line is
- * compared, not the binary name: `node` or a shared runtime path alone would
- * match unrelated processes, and the watchdog kills what this returns true for.
+ * compared, not the binary name: `node`, a shared runtime path, or the app's
+ * own Electron binary in run-as-node mode (this watchdog) would otherwise match
+ * unrelated processes — and the watchdog kills what this returns true for.
  */
 const expectedCommand = `${appExe}${appArgs === '' ? '' : ` ${appArgs}`}`.trim()
+// macOS resolves symlinked paths when launching (/var -> /private/var), so a
+// process launched by `open` may report the resolved path.
+const expectedCommands = (() => {
+  const list = [expectedCommand]
+  try {
+    const resolvedExe = realpathSync(appExe)
+    if (resolvedExe !== appExe) {
+      const resolved = `${resolvedExe}${appArgs === '' ? '' : ` ${appArgs}`}`.trim()
+      if (!list.includes(resolved)) list.push(resolved)
+    }
+  } catch {
+    /* executable missing: keep the configured path */
+  }
+  return list
+})()
 function belongsToApp(row) {
-  if (expectedCommand !== '' && (row.command === expectedCommand || row.command.startsWith(`${expectedCommand} `))) return true
+  if (row.pid === process.pid || isSelfCommand(row.command)) return false
+  for (const candidate of expectedCommands) {
+    if (row.command === candidate) return true
+    if (appArgs !== '' && row.command.startsWith(`${candidate} `)) return true
+    // A script-launched app shows up as `<interpreter> <path>`; the app's own
+    // Electron helpers and this watchdog put the executable first instead.
+    if (row.command.includes(` ${candidate}`)) return true
+  }
   if (appBundle !== '' && row.command.startsWith(`${appBundle}/`)) return true
   return false
+}
+
+
+
+/** This watchdog runs on the app's own Electron binary, so its command line
+ * starts with the app path too: it must never be mistaken for the app. */
+const SELF_SCRIPT = process.argv[1] ?? ''
+function isSelfCommand(command) {
+  return SELF_SCRIPT !== '' && String(command).includes(SELF_SCRIPT)
 }
 
 function descendants(rootPid, table) {
@@ -256,6 +289,7 @@ async function killAppTree() {
   for (const row of table) if (belongsToApp(row)) targets.add(row.pid)
   targets.delete(process.pid)
   targets.delete(process.ppid)
+  for (const row of table) if (row.pid !== process.pid && isSelfCommand(row.command)) targets.delete(row.pid)
   log(`kill targets: ${[...targets].join(',') || '(none)'}`)
   signalAll(targets, 'SIGTERM')
   for (let i = 0; i < 15; i += 1) {
@@ -307,13 +341,21 @@ function parseArgList(commandLine) {
   return args
 }
 
-function appRunning(ignorePid) {
-  const table = processTable()
-  if (appExe !== '') {
-    const hit = table.find((row) => row.pid !== ignorePid && belongsToApp(row))
+/** The app process, if it exists right now. Never returns this watchdog. */
+function appRunning(exclude = []) {
+  const skip = new Set([process.pid, ...exclude])
+  return processTable().find((row) => !skip.has(row.pid) && belongsToApp(row))
+}
+
+/** Wait until an app process appears (or give up after `timeoutMs`). */
+async function waitForApp(timeoutMs, exclude = []) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const hit = appRunning(exclude)
     if (hit !== undefined) return hit
+    if (Date.now() >= deadline) return undefined
+    await sleep(250)
   }
-  return undefined
 }
 
 /**
@@ -325,19 +367,19 @@ async function startApp() {
   if (appExe === '') throw new Error('app executable is unknown')
 
   if (process.platform === 'darwin' && appBundle !== '' && existsSync(appBundle)) {
-    const argv = ['-n', appBundle]
-    if (appArgs !== '') argv.push('--args', appArgs)
-    log(`relaunch: open ${argv.join(' ')}`)
-    const result = spawnSync('open', argv, { encoding: 'utf8', timeout: 15000 })
+    // LaunchServices still believes a just-killed instance is alive for a
+    // moment; asking it to launch then silently does nothing. Let it settle,
+    // then launch through `open -a` (no -n: a forced new instance would fight
+    // the single-instance lock).
+    await sleep(1500)
+    log(`relaunch: open -a ${appBundle}`)
+    const result = spawnSync('open', ['-a', appBundle], { encoding: 'utf8', timeout: 15000 })
     if (result.status !== 0) {
-      log(`open failed (status ${String(result.status)}): ${String(result.stderr ?? '').trim()}`)
+      log(`open -a failed (status ${String(result.status)}): ${String(result.stderr ?? '').trim()}`)
     }
-    for (let i = 0; i < 40; i += 1) {
-      await sleep(250)
-      const hit = appRunning(shellPid)
-      if (hit !== undefined) return { pid: hit.pid, method: 'open' }
-    }
-    log('open produced no process; falling back to a direct spawn')
+    const launched = await waitForApp(12000, [shellPid])
+    if (launched !== undefined) return { pid: launched.pid, method: 'open' }
+    log(`open -a produced no app process within 12s (status ${String(result.status)}); trying a direct launch`)
   }
 
   const args = parseArgList(appArgs)
@@ -347,8 +389,10 @@ async function startApp() {
     stdio: 'ignore',
   })
   child.unref()
-  await sleep(500)
-  return { pid: child.pid ?? exe, method: 'spawn' }
+  const direct = await waitForApp(12000, [shellPid])
+  if (direct !== undefined) return { pid: direct.pid, method: 'spawn' }
+  log(`direct launch produced no app process (pid ${String(child.pid)}); giving up on this attempt`)
+  return { pid: null, method: 'spawn-unverified' }
 }
 
 // --------------------------------------------------------------------- records
@@ -644,9 +688,18 @@ async function restartApp(recordDir) {
   result.killed = await killAppTree()
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     result.attempts = attempt
+    // A previous attempt may have launched the app after its wait expired:
+    // relaunching again would open a second instance.
+    const already = appRunning([shellPid])
+    if (already !== undefined) {
+      result.relaunched = true
+      result.newPid = already.pid
+      result.method = `already-running:${attempt}`
+      break
+    }
     try {
       const started = await startApp()
-      if (started !== null && started.pid !== null) {
+      if (started !== null && started.pid !== null && started.method !== 'spawn-unverified') {
         result.relaunched = true
         result.newPid = started.pid
         result.method = String(started.method ?? '')

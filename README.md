@@ -148,11 +148,13 @@ Unregister-ScheduledTask -TaskName 'dsh-crash-guard' -Confirm:$false
 ## Development
 
 ```bash
-node test/watchdog-smoke.mjs      # POSIX watchdog contract: detect → archive → resume marker → kill → relaunch
+node test/watchdog-smoke.mjs       # detect → archive → resume marker → kill → relaunch (18 checks)
+node test/watchdog-loop-guard.mjs  # third consecutive startup crash refuses to restart (7 checks)
+node test/relaunch-darwin.mjs      # macOS only: kills a stand-in .app, expects `open -a` to bring it back (9 checks)
 node --check index.js && node --check client.js
 ```
 
-The smoke test drives the real `watchdog.mjs` against a fake app and a synthetic crash report, then asserts the archive, journal, resume marker, process kill and relaunch. Add `--keep` to inspect the fixture.
+The smoke and loop-guard tests drive the real `watchdog.mjs` against a fake app and synthetic crash reports. The macOS relaunch test builds a throwaway `.app` bundle and verifies two things that are easy to get wrong: the relaunch really goes through LaunchServices, and the pid reported as the restarted app is a live app process — not the watchdog itself, which shares the app's Electron binary. Add `--keep` to inspect a fixture.
 
 ## Verified on
 
