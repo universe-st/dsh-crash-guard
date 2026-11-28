@@ -1,0 +1,12 @@
+# local DSH memory database (created by meow-memory, never commit)
+.dsh-meow/
+
+# macOS / editor noise
+.DS_Store
+*.log
+
+# node
+node_modules/
+
+# Playwright MCP output
+.playwright-mcp/

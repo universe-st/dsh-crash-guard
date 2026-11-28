@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Crash guard",
+    "description": "Watches DSH Desktop crash reports: records every crash, restarts the app automatically, continues the interrupted conversation, gives up after three startup crashes, and creates a feedback conversation that drafts a sanitized issue report.",
+    "detail": "docs/DETAIL.md"
+  }
+}

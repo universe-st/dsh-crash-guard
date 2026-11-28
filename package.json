@@ -1,0 +1,60 @@
+{
+  "name": "dsh-crash-guard",
+  "version": "0.2.0",
+  "private": false,
+  "type": "module",
+  "description": "Watch DSH Desktop crash reports, restart the app automatically, continue the interrupted conversation, keep every crash on a page, and draft a sanitized issue report in one click.",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "watchdog.mjs",
+    "watchdog.ps1",
+    "watchdog-launch.ps1",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "LICENSE",
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  },
+  "license": "MIT",
+  "author": {
+    "name": "universe-st"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "crash",
+    "watchdog",
+    "auto-restart",
+    "resume",
+    "electron",
+    "macos",
+    "windows"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/universe-st/dsh-crash-guard.git"
+  },
+  "homepage": "https://github.com/universe-st/dsh-crash-guard#readme",
+  "bugs": {
+    "url": "https://github.com/universe-st/dsh-crash-guard/issues"
+  }
+}
