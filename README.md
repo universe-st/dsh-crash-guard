@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md)
 
 A crash supervisor for **DeepSeek Harness Desktop**: it notices when the app dies, keeps a full record of the crash, restarts the app, and puts the interrupted conversation back on track.
 
-- **Records** every crash the desktop shell reports, in a page under *Settings → Built-in plugins → Crash records*
+- **Records** every crash the desktop shell reports, in a page under *Settings → Crash records* (DSH 0.2.2+; also reachable from the Plugins page)
 - **Restarts** the app automatically from a watchdog that outlives it (Windows scheduled task / POSIX detached process)
 - **Resumes** the conversation that was running when the app died (`sessionController.prompt`, `queue` mode)
 - **Gives up after three startup crashes** instead of looping forever, resettable from the page
@@ -76,7 +76,7 @@ Manual restarts use a different prompt than crash restarts. Delivered prompts fl
 
 ## Records page
 
-*Settings → Built-in plugins → Crash records*: status strip (watchdog, launcher, platform, elevation, startup-crash count, resume state), records newest first, and per record — environment, raw crash report, file list, session excerpt. Actions: open folder, delete, deliver resume again, restart again, create feedback conversation.
+*Settings → Crash records* (or the plugins page): status strip (watchdog, launcher, platform, elevation, startup-crash count, resume state), records newest first, and per record — environment, raw crash report, file list, session excerpt. Actions: open folder, delete, deliver resume again, restart again, create feedback conversation.
 
 Each record directory contains:
 

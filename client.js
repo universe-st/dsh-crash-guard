@@ -658,11 +658,17 @@ window.__ModuleLoader__.load({
       } catch {
         /* locale is optional for rendering: keys fall back to themselves */
       }
-      disposers.push(ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
-        name: 'settings.plugins.tab',
+      // DSH 0.2.2-rc.3 removed Settings -> Built-in plugins and the
+      // `settings.plugins.tab` slot with it; a page now registers
+      // `settings.section` and the Plugins page shows it as well. Registering
+      // the removed slot silently did nothing, which is why the page never
+      // appeared in that release.
+      disposers.push(ctx.slots.inject('settings.section', () => ctx.slots.register({
+        name: 'settings.section',
         id: 'crash-guard',
-        order: 40,
+        order: 46,
         label: () => t('tab'),
+        locale: NS,
         inject: () => ({ t, openSession }),
       }, CrashGuardPage)))
       return () => {

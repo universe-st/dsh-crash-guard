@@ -10,7 +10,7 @@
 2. **自动重启**：检出崩溃后，杀掉残留的 DSH 进程树，按原启动参数重新拉起应用。桌面壳自己的恢复对话框不再需要人工点。Windows 用计划任务（`scheduled-task`，失败退回 `spawn`）启动守护进程，macOS / Linux 用分离进程，两者都活在应用之外。
 3. **续跑**：重启前把「崩溃时正在跑的会话」写进恢复标记；新宿主就绪后用 `sessionController.prompt` 往那个会话投一条「继续」，让 AI 接着做没做完的事。
 4. **崩溃循环保护**：启动后 60 秒内崩溃算一次「启动期崩溃」；连续 3 次则放弃自动重启（只记录），在页面上显示并允许重新启用。两个数字都可配。
-5. **反馈**：在「设置 → 内置插件 → 崩溃记录」里，一条记录可以一键创建新会话，AI 读取记录目录后生成脱敏的「问题描述」、复现步骤、日志要点和需要上传的文件清单。
+5. **反馈**：在「设置 → 崩溃记录」里，一条记录可以一键创建新会话，AI 读取记录目录后生成脱敏的「问题描述」、复现步骤、日志要点和需要上传的文件清单。
 
 ## 崩溃是怎么被发现的
 
@@ -94,9 +94,19 @@ Linux 用同一份 `watchdog.mjs`，拉起时不经过 `open`，直接 `spawn` �
 
 为了让崩溃那一刻的 `running` 可信，宿主在 `turn/start`、`turn/end`、`agent/status` 变化时**立即**把 `active.json` 写盘（不节流）。
 
+## 兼容性：页面注册在哪个 slot
+
+DSH **0.2.2-rc.3** 移除了「设置 → 内置插件」以及它背后的 `@deepseek-ai/dsh-client-ui-settings-plugins`、`@deepseek-ai/dsh-client-ui-settings-plugin-inventory` 两个包，`settings.plugins.tab` slot 也一并删除（见官方 `docs/upgrade-guide/v0.2.2-rc.3/settings-section-plugins-page/`）。注册到那个 slot 的插件会被**静默忽略**：不报错，页面上什么也不出现。
+
+本插件注册的是 `settings.section`（`id: crash-guard`、`order: 46`、`label` 走 locale），因此：
+
+- 在 **0.2.3** 上，它直接出现在设置左侧导航里（「崩溃记录」）；
+- 在更早的 0.2.x 上同样有效，因为 `settings.section` 一直存在，只是从「内置插件」标签变成独立分区；
+- 在「插件」页面里，同一个 bundle 上也会显示这一个分区（官方行为：该 bundle 没有自己的 `plugins.row.config` / `plugins.bundle.config` 时，插件页复用 `settings.section` 条目）。
+
 ## 记录页与反馈会话
 
-页面位置：**设置 → 内置插件 → 崩溃记录**。状态条显示自动重启、重启后续跑、启动期崩溃计数、启动方式、平台（Windows / macOS / Linux）、权限与守护进程心跳；设置里的启动方式下拉只列该平台真正可用的选项，macOS / Linux 上是 `auto` / `spawn`，Windows 上还有 `scheduled-task` 与 `explorer`。宿主不是 DSH Desktop 时，页面顶部会提示「当前宿主不是 DSH Desktop：可以查看与记录崩溃，但自动重启需要桌面端」。
+页面位置：**设置 → 崩溃记录**（DSH 0.2.2-rc.3 起「设置 → 内置插件」被官方移除，插件改为注册 `settings.section`；同一个页面也会出现在「插件」页面里对应的 bundle 上）。状态条显示自动重启、重启后续跑、启动期崩溃计数、启动方式、平台（Windows / macOS / Linux）、权限与守护进程心跳；设置里的启动方式下拉只列该平台真正可用的选项，macOS / Linux 上是 `auto` / `spawn`，Windows 上还有 `scheduled-task` 与 `explorer`。宿主不是 DSH Desktop 时，页面顶部会提示「当前宿主不是 DSH Desktop：可以查看与记录崩溃，但自动重启需要桌面端」。
 
 列表按时间倒序，列出来源、错误、运行时长、重启结果、续跑状态；「历史」是启动时回填的记录，「启动期」是启动期崩溃。详情里能看环境、崩溃原文、文件清单和崩溃时的会话，并可打开记录目录、删除、补投「继续」、再试一次重启。
 
