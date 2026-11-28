@@ -69,7 +69,8 @@ macOS 上守护进程做三件事：
 
 - **找到应用**：用 `ps -o command= -p <ppid>` 读桌面壳进程的命令行；如果可执行文件名不含路径（PATH 启动的裸 `node`），用 `which` 解析出绝对路径。
 - **杀掉应用**：命中条件是精确的完整命令行（`appExe` + `appArgs`），再加上 `.app` bundle 内的所有进程（Electron 的 helper 会自己换父进程）。先 SIGTERM，最多等约 1.5 秒，剩下的升级 SIGKILL。shell pid 不可用时它不按 pid 猜进程树，只保留精确命令行与 bundle 前缀的匹配，绝不把 pid 0 当目标。
-- **拉起应用**：先等 1.5 秒让 LaunchServices 忘掉刚被杀的实例，再用 `open -a <bundle.app>` 启动（不用 `-n`：强制新实例会和单实例锁打架，实测会导致应用根本不起来）；随后在 12 秒内轮询进程表，只有真的看到应用主进程才算成功。`open -a` 没效果就退回直接 `spawn` 可执行文件，再等 12 秒。
+- **拉起应用**：先清掉上一次实例留下的单实例锁，再等 1.5 秒让 LaunchServices 忘掉刚被杀的实例，然后用 `open -a <bundle.app>` 启动（不用 `-n`：强制新实例会和单实例锁打架）；随后在 12 秒内轮询进程表，找到进程后再观察 2.5 秒，确认它还活着才算成功。最多试 3 次，前两次走 `open -a`，第三次退回直接 `spawn` 可执行文件。
+- **单实例锁**：Electron 的单实例锁是 `~/Library/Application Support/<app name>/SingletonLock` 这个**悬空符号链接**（目标不是文件，而是 `主机名-pid`），因此不能用 `existsSync` 判断，必须 `lstat`/`readlink`。被 SIGKILL 的应用不会清理它，新实例读到一个「已死」的 pid 时可能直接 `app.quit()`（退出码 0、约 100 ms 就结束），现象就是「调了 open 但什么也没发生」。守护进程在每次拉起前检查锁记录的 pid：进程已死（或不存在）才删除 `SingletonLock` 与 `SingletonSocket`；只要 owner 还活着就绝不动它，避免放进第二个实例。
 - **进程识别**：应用主进程按完整命令行精确匹配（`appExe + appArgs`）；脚本形式启动的应用则匹配 `<解释器> <路径>`；同时用 `realpath` 处理 macOS 把 `/var` 解析成 `/private/var` 的情况。守护进程自己也是用应用自带的 Electron 二进制跑的，命令行同样以应用路径开头，所以一律按脚本路径排除自己——否则会把守护进程误认成「应用已回来」（这个 bug 真实发生过：记录里的 `newPid` 曾等于守护进程自己的 pid）。
 - **不重复拉起**：每次重试前先看应用是不是已经起来了；若已经起来了就直接记为成功，避免开出两个窗口。
 

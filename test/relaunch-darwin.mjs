@@ -14,7 +14,7 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -87,6 +87,15 @@ if (process.platform !== 'darwin') {
 }
 
 const root = mkdtempSync(join(tmpdir(), 'crash-guard-relaunch-'))
+// A private Application Support root keeps the test away from the real app's
+// single-instance lock.
+const supportBase = join(root, 'support')
+const userData = join(supportBase, '@deepseek-ai', 'dsh-fake')
+mkdirSync(userData, { recursive: true })
+const socketTarget = join(root, 'fake-singleton-socket')
+writeFileSync(socketTarget, '', 'utf8')
+symlinkSync('thishost-999999', join(userData, 'SingletonLock'))
+symlinkSync(socketTarget, join(userData, 'SingletonSocket'))
 const stateDir = join(root, 'state')
 const logsDir = join(root, 'logs')
 const recordsDir = join(stateDir, 'records')
@@ -152,6 +161,7 @@ writeFileSync(payloadPath, JSON.stringify({
   launcher: 'spawn',
   crashLogGraceMs: 8000,
   logsDirCandidates: [],
+  appSupportDir: supportBase,
 }, null, 2), 'utf8')
 
 const watchdog = spawn(process.execPath, [WATCHDOG, '--payload', payloadPath], { detached: true, stdio: 'ignore', cwd: stateDir })
@@ -183,6 +193,19 @@ try {
 
   const resume = readJson(join(stateDir, 'resume.json'), null)
   check('resume marker written before relaunch', resume !== null && resume.sessions?.some((entry) => entry.sessionId === 'session-relaunch-0001'))
+
+  const linkExists = (path) => {
+    try {
+      lstatSync(path)
+      return true
+    } catch {
+      return false
+    }
+  }
+  check('stale instance lock removed before relaunch', linkExists(join(userData, 'SingletonLock')) === false)
+  check('stale socket symlink removed too', linkExists(join(userData, 'SingletonSocket')) === false)
+  const logText = readFileSync(join(stateDir, 'watchdog.log'), 'utf8')
+  check('watchdog log explains the stale lock', /removed stale instance lock/u.test(logText))
 } catch (error) {
   failures.push(String(error?.message ?? error))
   process.stdout.write(`FAIL ${String(error?.message ?? error)}\n`)

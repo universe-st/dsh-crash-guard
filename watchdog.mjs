@@ -23,9 +23,11 @@ import {
   appendFileSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   renameSync,
   rmSync,
   statSync,
@@ -359,40 +361,125 @@ async function waitForApp(timeoutMs, exclude = []) {
 }
 
 /**
- * Bring the app back. macOS goes through LaunchServices (`open -n`) so the
+ * Electron userData directories that hold a single-instance lock. macOS puts
+ * them under ~/Library/Application Support/<app name>, and the app name for DSH
+ * is scoped (`@deepseek-ai/dsh-desktop`), so scan one level deeper too.
+ */
+const appSupportBase = String(p.appSupportDir ?? '') || join(homedir(), 'Library', 'Application Support')
+function userDataDirs() {
+  const base = appSupportBase
+  const out = []
+  // Electron's lock is a symlink whose target is a host-pid *name*, not a real
+  // file, so existsSync() (which follows the link) always says no. lstat sees it.
+  const hasLock = (dir) => {
+    try {
+      lstatSync(join(dir, 'SingletonLock'))
+      return true
+    } catch {
+      return false
+    }
+  }
+  try {
+    for (const entry of readdirSync(base, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !/dsh|deepseek|harness/iu.test(entry.name)) continue
+      const dir = join(base, entry.name)
+      if (hasLock(dir)) out.push(dir)
+      try {
+        for (const child of readdirSync(dir, { withFileTypes: true })) {
+          if (!child.isDirectory()) continue
+          const nested = join(dir, child.name)
+          if (hasLock(nested)) out.push(nested)
+        }
+      } catch {
+        /* unreadable subdirectory */
+      }
+    }
+  } catch {
+    /* no Application Support */
+  }
+  return out
+}
+
+/**
+ * Drop an instance lock whose owner is gone. A stale lock makes the freshly
+ * launched app call `app.quit()` within milliseconds (exit code 0), which looks
+ * exactly like "the relaunch did nothing". Only locks whose process is dead —
+ * or whose pid now belongs to an unrelated process — are touched.
+ */
+function clearStaleSingleton() {
+  const table = processTable()
+  for (const dir of userDataDirs()) {
+    const lock = join(dir, 'SingletonLock')
+    try {
+      const target = readlinkSync(lock)
+      const pid = Number(String(target).split('-').pop())
+      if (Number.isInteger(pid) && pid > 0) {
+        // Never touch a lock a live process owns: if that process is another
+        // instance, deleting the lock would let two instances run. A dead owner
+        // is the stale case we are here for.
+        if (table.some((row) => row.pid === pid)) continue
+      }
+      rmSync(lock, { force: true })
+      try {
+        const socket = readlinkSync(join(dir, 'SingletonSocket'))
+        try {
+          rmSync(socket, { force: true })
+        } catch {
+          /* socket lives in a temp dir that may already be gone */
+        }
+      } catch {
+        /* no socket symlink */
+      }
+      rmSync(join(dir, 'SingletonSocket'), { force: true })
+      log(`removed stale instance lock in ${dir} (owner pid ${Number.isNaN(pid) ? '?' : pid})`)
+    } catch (error) {
+      log(`singleton cleanup skipped in ${dir}: ${String(error?.message ?? error)}`)
+    }
+  }
+}
+
+/**
+ * Bring the app back. macOS goes through LaunchServices (`open -a`) so the
  * relaunched bundle behaves exactly like a Finder launch; everything else
- * spawns the executable directly.
+ * spawns the executable directly. Each attempt must produce a process that is
+ * still alive a couple of seconds later — an app that quits on the instance
+ * lock is not a successful relaunch.
  */
 async function startApp() {
   if (appExe === '') throw new Error('app executable is unknown')
-
-  if (process.platform === 'darwin' && appBundle !== '' && existsSync(appBundle)) {
-    // LaunchServices still believes a just-killed instance is alive for a
-    // moment; asking it to launch then silently does nothing. Let it settle,
-    // then launch through `open -a` (no -n: a forced new instance would fight
-    // the single-instance lock).
-    await sleep(1500)
-    log(`relaunch: open -a ${appBundle}`)
-    const result = spawnSync('open', ['-a', appBundle], { encoding: 'utf8', timeout: 15000 })
-    if (result.status !== 0) {
-      log(`open -a failed (status ${String(result.status)}): ${String(result.stderr ?? '').trim()}`)
-    }
-    const launched = await waitForApp(12000, [shellPid])
-    if (launched !== undefined) return { pid: launched.pid, method: 'open' }
-    log(`open -a produced no app process within 12s (status ${String(result.status)}); trying a direct launch`)
-  }
-
+  const useLaunchServices = process.platform === 'darwin' && appBundle !== '' && existsSync(appBundle)
   const args = parseArgList(appArgs)
-  const child = spawn(appExe, args, {
-    cwd: appDir === '' ? stateDir : appDir,
-    detached: true,
-    stdio: 'ignore',
-  })
-  child.unref()
-  const direct = await waitForApp(12000, [shellPid])
-  if (direct !== undefined) return { pid: direct.pid, method: 'spawn' }
-  log(`direct launch produced no app process (pid ${String(child.pid)}); giving up on this attempt`)
-  return { pid: null, method: 'spawn-unverified' }
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    clearStaleSingleton()
+    const viaOpen = useLaunchServices && attempt < 3
+    if (viaOpen) {
+      log(`relaunch attempt ${attempt}: open -a ${appBundle}`)
+      const result = spawnSync('open', ['-a', appBundle], { encoding: 'utf8', timeout: 15000 })
+      if (result.status !== 0) {
+        log(`open -a failed (status ${String(result.status)}): ${String(result.stderr ?? '').trim()}`)
+      }
+    } else {
+      log(`relaunch attempt ${attempt}: spawn ${appExe}${args.length === 0 ? '' : ` ${args.join(' ')}`}`)
+      const child = spawn(appExe, args, {
+        cwd: appDir === '' ? stateDir : appDir,
+        detached: true,
+        stdio: 'ignore',
+      })
+      child.unref()
+    }
+    const hit = await waitForApp(12000, [shellPid])
+    if (hit !== undefined) {
+      // The single-instance rejection is immediate; give the app a moment to
+      // prove it is staying up before calling this a success.
+      await sleep(2500)
+      if (pidAlive(hit.pid)) return { pid: hit.pid, method: viaOpen ? 'open' : 'spawn' }
+      log(`relaunch attempt ${attempt}: app ${hit.pid} exited right after launch; retrying`)
+    } else {
+      log(`relaunch attempt ${attempt}: no app process appeared`)
+    }
+    await sleep(1500)
+  }
+  return { pid: null, method: 'failed' }
 }
 
 // --------------------------------------------------------------------- records

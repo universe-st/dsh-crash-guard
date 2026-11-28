@@ -140,7 +140,7 @@ Unregister-ScheduledTask -TaskName 'dsh-crash-guard' -Confirm:$false
 
 - **Restart only works in DSH Desktop.** Under `dsh web` the parent process is your terminal, so the watchdog is not started and the page says so; records and manual actions still work.
 - **Same user only.** The watchdog cannot stop or relaunch an app owned by another user (no elevation path on macOS; Windows falls back to `spawn`).
-- **Restarting costs a few seconds** of the window; in-flight streaming output is cut and reconnected through the continue prompt.
+- **Restarting costs a few seconds** of the window; in-flight streaming output is cut and reconnected through the continue prompt. Before relaunching, the watchdog clears a single-instance lock left by the killed app (only when its owner pid is gone) — without that, the new instance quits with exit code 0 straight away.
 - **Screenshots are not captured** — add them yourself when filing feedback.
 - **Detection is poll-based**: crash to relaunch takes about `restartDelayMs + one poll` (3–5 s by default).
 - The watchdog is not restarted when it dies; the page shows a stale heartbeat and **Restart now** brings it back.
