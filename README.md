@@ -158,7 +158,9 @@ The smoke and loop-guard tests drive the real `watchdog.mjs` against a fake app 
 
 ## Verified on
 
-macOS 26.7.3 (arm64), DSH 0.2.3-alpha.2, Node 24: an isolated DSH instance (same code paths) was killed mid-session, the watchdog archived the crash, killed the process tree, relaunched the app, and the restarted plugin delivered the continue prompt into the interrupted conversation (see the crash record and the session transcript).
+macOS 26.7.3 (arm64), DSH 0.2.3-alpha.2: the real desktop app was killed with `SIGKILL` while a turn was running. The watchdog archived the report, killed the process tree, cleared the stale instance lock, relaunched the app through LaunchServices about 6 s later (method `open`, verified app pid), and the restarted plugin delivered the continue prompt 10 s after that. The conversation resumed on its own, with no manual action.
+
+Earlier runs of the same test exposed three real bugs that only a live app could show, all now fixed and covered by tests: an executable path containing a space (`/Applications/DeepSeek Harness.app/...`), the watchdog counting itself as "the app came back" because it runs on the app's Electron binary, and the relaunched app inheriting `ELECTRON_RUN_AS_NODE=1` from the `open` environment, which made it start as Node and exit instantly.
 
 ## License
 
