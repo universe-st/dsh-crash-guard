@@ -46,24 +46,45 @@ function Wait-Checkin {
 $taskName = [string]$p.taskName
 if ([string]::IsNullOrWhiteSpace($taskName)) { $taskName = 'dsh-crash-guard' }
 
+function Test-TaskMatches {
+    param($task)
+    foreach ($a in @($task.Actions)) {
+        if ($null -eq $a) { continue }
+        if ([string]$a.Execute -eq $psExe -and [string]$a.Arguments -eq $argsLine) { return $true }
+    }
+    return $false
+}
+
 function Start-ViaTask {
     $action = New-ScheduledTaskAction -Execute $psExe -Argument $argsLine
     $trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddYears(10))
     $userName = '{0}\{1}' -f $env:USERDOMAIN, $env:USERNAME
-    $principal = $null
-    try {
-        $principal = New-ScheduledTaskPrincipal -UserId $userName -LogonType Interactive -RunLevel Highest
-    } catch {
-        $principal = New-ScheduledTaskPrincipal -UserId $userName -LogonType Interactive -RunLevel Limited
-    }
+    # A task registered by an elevated host keeps RunLevel Highest, and the same
+    # user cannot unregister or rewrite it without elevation. Try to (re)create
+    # it, and when that fails reuse the existing task if it already runs this
+    # watchdog with this payload.
+    $registered = $false
     try {
         Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
     } catch { }
     try {
+        $principal = New-ScheduledTaskPrincipal -UserId $userName -LogonType Interactive -RunLevel Highest
         Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Force -ErrorAction Stop | Out-Null
+        $registered = $true
     } catch {
-        $principal = New-ScheduledTaskPrincipal -UserId $userName -LogonType Interactive -RunLevel Limited
-        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Force -ErrorAction Stop | Out-Null
+        try {
+            $principal = New-ScheduledTaskPrincipal -UserId $userName -LogonType Interactive -RunLevel Limited
+            Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Force -ErrorAction Stop | Out-Null
+            $registered = $true
+        } catch {
+            $registered = $false
+        }
+    }
+    if (-not $registered) {
+        $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        $reusable = $false
+        if ($null -ne $existing) { $reusable = Test-TaskMatches $existing }
+        if (-not $reusable) { throw 'scheduled task could not be registered and no reusable task exists' }
     }
     Start-ScheduledTask -TaskName $taskName -ErrorAction Stop
     $hb = Wait-Checkin -Seconds 25
