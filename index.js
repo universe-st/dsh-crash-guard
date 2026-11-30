@@ -701,8 +701,11 @@ export function apply(ctx, config) {
     try {
       process.kill(heartbeat.pid, 0)
       alive = true
-    } catch {
-      alive = false
+    } catch (error) {
+      // EPERM means the process exists but sits at a higher integrity level — a
+      // watchdog started through a RunLevel Highest task. Reporting it dead
+      // would show a stale pill and offer a duplicate "restart now".
+      alive = error?.code === 'EPERM'
     }
     return { alive: alive && Number.isFinite(ageMs) && ageMs >= 0 && ageMs < Math.max(60000, cfg.pollIntervalMs * 8), heartbeat, ageMs }
   }
